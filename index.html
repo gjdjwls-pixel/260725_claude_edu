@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>스카이 파일럿 - 비행기 조종 게임</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: #0b1220;
+    font-family: 'Segoe UI', 'Malgun Gothic', sans-serif;
+    touch-action: none;
+  }
+  #wrap {
+    position: relative;
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas {
+    display: block;
+    background: #7ec8e3;
+    box-shadow: 0 0 60px rgba(0,0,0,0.6);
+    max-width: 100vw; max-height: 100vh;
+    touch-action: none;
+  }
+  #hud {
+    position: absolute; top: 14px; left: 14px; right: 14px;
+    display: flex; justify-content: space-between;
+    color: #fff;
+    font-size: 18px;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.6);
+    pointer-events: none;
+    letter-spacing: 0.5px;
+  }
+  #hud .box {
+    background: rgba(10,20,35,0.45);
+    padding: 6px 14px;
+    border-radius: 10px;
+    backdrop-filter: blur(2px);
+  }
+  #overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, rgba(10,20,40,0.55), rgba(5,10,20,0.88));
+    color: #fff;
+    text-align: center;
+    padding: 20px;
+  }
+  #overlay h1 {
+    font-size: 36px;
+    margin-bottom: 6px;
+    text-shadow: 0 4px 12px rgba(0,0,0,0.5);
+    letter-spacing: 1px;
+  }
+  #overlay p { font-size: 15px; opacity: 0.85; margin: 4px 0; line-height: 1.5; }
+  #overlay .score-line { font-size: 20px; margin: 14px 0; font-weight: bold; color: #ffd166; }
+  #startBtn {
+    margin-top: 18px;
+    padding: 14px 38px;
+    font-size: 20px;
+    font-weight: bold;
+    border: none;
+    border-radius: 40px;
+    background: linear-gradient(135deg,#ff9f43,#ff5e62);
+    color: #fff;
+    cursor: pointer;
+    box-shadow: 0 8px 20px rgba(255,94,98,0.4);
+    transition: transform 0.15s ease;
+  }
+  #startBtn:active { transform: scale(0.95); }
+  .hidden { display: none !important; }
+  #touchHint {
+    position: absolute; bottom: 16px; left: 0; right: 0;
+    text-align: center; color: rgba(255,255,255,0.75);
+    font-size: 13px; pointer-events: none;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.6);
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="480" height="800"></canvas>
+  <div id="hud">
+    <div class="box">점수: <span id="scoreVal">0</span></div>
+    <div class="box">최고 기록: <span id="bestVal">0</span></div>
+  </div>
+  <div id="touchHint">화면 왼쪽/오른쪽을 눌러 기체를 조종하세요 (또는 ←/→, A/D)</div>
+  <div id="overlay">
+    <h1>✈️ 스카이 파일럿</h1>
+    <p>위로 계속 상승하며 장애물 틈을 뚫고 최대한 멀리 비행하세요!</p>
+    <p>← / A : 왼쪽&nbsp;&nbsp;&nbsp; → / D : 오른쪽&nbsp;&nbsp;&nbsp; 스페이스 : 부스터</p>
+    <div class="score-line" id="finalScoreLine"></div>
+    <button id="startBtn">비행 시작</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+  const scoreVal = document.getElementById('scoreVal');
+  const bestVal = document.getElementById('bestVal');
+  const finalScoreLine = document.getElementById('finalScoreLine');
+
+  let best = Number(localStorage.getItem('skyPilotBest') || 0);
+  bestVal.textContent = best;
+
+  // ---------- Input ----------
+  const keys = { left: false, right: false, boost: false };
+  window.addEventListener('keydown', e => {
+    if (['ArrowLeft','a','A'].includes(e.key)) keys.left = true;
+    if (['ArrowRight','d','D'].includes(e.key)) keys.right = true;
+    if (e.key === ' ') { keys.boost = true; e.preventDefault(); }
+    if (e.key === ' ' && state === 'ready') startGame();
+  });
+  window.addEventListener('keyup', e => {
+    if (['ArrowLeft','a','A'].includes(e.key)) keys.left = false;
+    if (['ArrowRight','d','D'].includes(e.key)) keys.right = false;
+    if (e.key === ' ') keys.boost = false;
+  });
+
+  canvas.addEventListener('mousedown', e => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / rect.width;
+    if (x < 0.5) keys.left = true; else keys.right = true;
+  });
+  canvas.addEventListener('mouseup', () => { keys.left = false; keys.right = false; });
+  canvas.addEventListener('mouseleave', () => { keys.left = false; keys.right = false; });
+  canvas.addEventListener('touchstart', e => {
+    const rect = canvas.getBoundingClientRect();
+    const touch = e.touches[0];
+    const x = (touch.clientX - rect.left) / rect.width;
+    if (x < 0.5) keys.left = true; else keys.right = true;
+    e.preventDefault();
+  }, {passive:false});
+  canvas.addEventListener('touchend', e => { keys.left = false; keys.right = false; e.preventDefault(); }, {passive:false});
+
+  // ---------- Game state ----------
+  let state = 'ready'; // ready | playing | over
+  let plane, obstacles, clouds, particles, score, distance, speed, fuel, frame;
+
+  function resetGame(){
+    plane = {
+      x: W/2, y: H * 0.78, vx: 0, tilt: 0,
+      w: 26, h: 58
+    };
+    obstacles = [];
+    clouds = [];
+    particles = [];
+    score = 0;
+    distance = 0;
+    speed = 4.2;
+    fuel = 100;
+    frame = 0;
+    for (let i=0;i<6;i++) spawnCloud(true);
+  }
+
+  function spawnCloud(initial){
+    clouds.push({
+      x: 20 + Math.random()*(W-40),
+      y: initial ? Math.random()*H : -60 - Math.random()*200,
+      s: 0.6 + Math.random()*1.2,
+      speedMul: 0.3 + Math.random()*0.3
+    });
+  }
+
+  function spawnObstacle(){
+    const gapWidth = Math.max(130, 210 - Math.floor(distance/300));
+    const margin = 20;
+    const gapX = margin + Math.random() * (W - 2*margin - gapWidth);
+    obstacles.push({
+      y: -70,
+      gapX, gapWidth,
+      thickness: 70,
+      passed: false
+    });
+  }
+
+  function spawnParticle(){
+    particles.push({
+      x: plane.x + (Math.random()*10-5), y: plane.y + plane.h/2,
+      vx: (Math.random()-0.5)*1.5, vy: speed*1.3 + Math.random()*2,
+      life: 30 + Math.random()*15, maxLife: 45,
+      r: 2 + Math.random()*2
+    });
+  }
+
+  // ---------- Update ----------
+  function update(){
+    frame++;
+    distance += speed;
+
+    // boost
+    if (keys.boost && fuel > 0) {
+      speed = Math.min(9, speed + 0.06);
+      fuel -= 0.6;
+    } else {
+      speed = Math.max(4.2, speed - 0.03);
+      fuel = Math.min(100, fuel + 0.15);
+    }
+
+    // plane lateral physics
+    const thrust = 0.55;
+    if (keys.left) plane.vx -= thrust;
+    if (keys.right) plane.vx += thrust;
+    plane.vx *= 0.90; // damping / friction
+    plane.x += plane.vx;
+    plane.tilt = Math.max(-0.5, Math.min(0.5, plane.vx * 0.08));
+
+    if (plane.x < plane.h/2) { plane.x = plane.h/2; plane.vx = 0; }
+    if (plane.x > W - plane.h/2) { plane.x = W - plane.h/2; plane.vx = 0; }
+
+    // particles (engine trail, trailing below since we fly upward)
+    if (frame % 2 === 0) spawnParticle();
+    particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+    particles = particles.filter(p => p.life > 0);
+
+    // clouds drift downward past us
+    clouds.forEach(c => c.y += speed * c.speedMul);
+    clouds = clouds.filter(c => c.y < H + 100);
+    if (Math.random() < 0.02) spawnCloud(false);
+
+    // obstacles
+    const spawnInterval = Math.max(95, 150 - Math.floor(distance/400));
+    if (frame % spawnInterval === 0) spawnObstacle();
+
+    obstacles.forEach(o => { o.y += speed; });
+    obstacles = obstacles.filter(o => o.y < H + 100);
+
+    // collision + scoring
+    for (const o of obstacles) {
+      if (!o.passed && o.y > plane.y) {
+        o.passed = true;
+        score += 1;
+      }
+      const withinY = plane.y + plane.h/2 > o.y && plane.y - plane.h/2 < o.y + o.thickness;
+      if (withinY) {
+        const leftGap = o.gapX;
+        const rightGap = o.gapX + o.gapWidth;
+        if (plane.x - plane.w/2 < leftGap || plane.x + plane.w/2 > rightGap) {
+          gameOver();
+          return;
+        }
+      }
+    }
+
+    scoreVal.textContent = score;
+  }
+
+  function gameOver(){
+    state = 'over';
+    if (score > best) {
+      best = score;
+      localStorage.setItem('skyPilotBest', String(best));
+    }
+    bestVal.textContent = best;
+    finalScoreLine.textContent = `이번 점수: ${score}점  (최고: ${best}점)`;
+    document.querySelector('#overlay h1').textContent = '💥 추락했습니다!';
+    document.querySelector('#overlay p:nth-of-type(1)').textContent = '다시 도전해보세요.';
+    startBtn.textContent = '다시 비행';
+    overlay.classList.remove('hidden');
+  }
+
+  // ---------- Draw ----------
+  function drawSky(){
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0, '#3a7bd5');
+    g.addColorStop(0.6, '#87c8f0');
+    g.addColorStop(1, '#c9ecff');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+  }
+
+  function drawCloud(c){
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.scale(c.s, c.s);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath();
+    ctx.ellipse(0,0,30,16,0,0,Math.PI*2);
+    ctx.ellipse(22,4,22,13,0,0,Math.PI*2);
+    ctx.ellipse(-22,4,20,12,0,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawObstacle(o){
+    const grad = ctx.createLinearGradient(0,o.y,0,o.y+o.thickness);
+    grad.addColorStop(0,'#2d6a4f');
+    grad.addColorStop(1,'#40916c');
+    ctx.fillStyle = grad;
+    // left segment
+    ctx.fillRect(0, o.y, o.gapX, o.thickness);
+    ctx.fillRect(o.gapX-18, o.y-4, 18, o.thickness+8);
+    // right segment
+    ctx.fillRect(o.gapX + o.gapWidth, o.y, W - (o.gapX+o.gapWidth), o.thickness);
+    ctx.fillRect(o.gapX + o.gapWidth, o.y-4, 18, o.thickness+8);
+    ctx.strokeStyle = 'rgba(0,0,0,0.15)';
+    ctx.strokeRect(0,o.y,o.gapX,o.thickness);
+    ctx.strokeRect(o.gapX+o.gapWidth,o.y,W-(o.gapX+o.gapWidth),o.thickness);
+  }
+
+  function drawParticle(p){
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife) * 0.6;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawPlane(){
+    ctx.save();
+    ctx.translate(plane.x, plane.y);
+    // base rotation points the nose "up" the screen; tilt adds banking feel
+    ctx.rotate(-Math.PI/2 + plane.tilt);
+
+    const w = plane.h, h = plane.w; // local nose-to-tail length / body width (pre-rotation)
+
+    // tail
+    ctx.fillStyle = '#e63946';
+    ctx.beginPath();
+    ctx.moveTo(-w/2+6, -2);
+    ctx.lineTo(-w/2-10, -16);
+    ctx.lineTo(-w/2+10, -4);
+    ctx.closePath();
+    ctx.fill();
+
+    // body
+    const bodyGrad = ctx.createLinearGradient(-w/2,0,w/2,0);
+    bodyGrad.addColorStop(0,'#ef476f');
+    bodyGrad.addColorStop(1,'#f8961e');
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.moveTo(w/2, 0);
+    ctx.quadraticCurveTo(w/4, -h/2, -w/2, -h/4);
+    ctx.quadraticCurveTo(-w/2-4, 0, -w/2, h/4);
+    ctx.quadraticCurveTo(w/4, h/2, w/2, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // wing
+    ctx.fillStyle = '#1d3557';
+    ctx.beginPath();
+    ctx.moveTo(-4, -2);
+    ctx.lineTo(-18, -24);
+    ctx.lineTo(6, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-4, 4);
+    ctx.lineTo(-14, 20);
+    ctx.lineTo(8, 6);
+    ctx.closePath();
+    ctx.fill();
+
+    // cockpit
+    ctx.fillStyle = 'rgba(180,230,255,0.9)';
+    ctx.beginPath();
+    ctx.ellipse(6, -3, 8, 6, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // propeller
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 3;
+    const spin = frame * 1.4;
+    ctx.beginPath();
+    ctx.moveTo(w/2+2, -10);
+    ctx.lineTo(w/2+2, 10);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(w/2+2, 0);
+    ctx.rotate(spin);
+    ctx.fillStyle = 'rgba(80,80,80,0.5)';
+    ctx.fillRect(-1, -12, 2, 24);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawFuelBar(){
+    const bx = W - 160, by = 20, bw = 140, bh = 14;
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(bx,by,bw,bh);
+    const pct = fuel/100;
+    ctx.fillStyle = pct > 0.3 ? '#06d6a0' : '#ef476f';
+    ctx.fillRect(bx,by,bw*pct,bh);
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.strokeRect(bx,by,bw,bh);
+    ctx.fillStyle = '#fff';
+    ctx.font = '11px sans-serif';
+    ctx.fillText('연료(부스터)', bx, by-4);
+  }
+
+  function draw(){
+    drawSky();
+    clouds.forEach(drawCloud);
+    obstacles.forEach(drawObstacle);
+    particles.forEach(drawParticle);
+    drawPlane();
+    if (state === 'playing') drawFuelBar();
+  }
+
+  // ---------- Loop ----------
+  function loop(){
+    if (state === 'playing') update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function startGame(){
+    resetGame();
+    state = 'playing';
+    overlay.classList.add('hidden');
+  }
+
+  startBtn.addEventListener('click', startGame);
+
+  resetGame();
+  draw();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
